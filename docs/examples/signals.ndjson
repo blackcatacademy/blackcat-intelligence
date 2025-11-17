@@ -1,0 +1,3 @@
+{"id":"signal-001","profile":"fraud","severity":4,"confidence":0.82,"attributes":{"channel":"checkout","recency":0.9,"critical":true}}
+{"id":"signal-002","profile":"abuse","severity":2,"confidence":0.55,"attributes":{"channel":"support","recency":0.7}}
+{"id":"signal-003","profile":"governance","severity":3,"confidence":0.61,"attributes":{"channel":"billing","recency":1.0}}

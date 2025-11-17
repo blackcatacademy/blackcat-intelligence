@@ -1,0 +1,144 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+require __DIR__ . '/../src/autoload.php';
+
+use BlackCat\Intelligence\Config\IntelligenceConfig;
+use BlackCat\Intelligence\Diagnostics\IntegrationDiagnostics;
+use BlackCat\Intelligence\Runtime\InsightEngine;
+use BlackCat\Intelligence\Runtime\SignalIngestor;
+use BlackCat\Intelligence\Runtime\WorkflowPlanner;
+use BlackCat\Intelligence\Telemetry\IntelligenceTelemetry;
+use RuntimeException;
+use Throwable;
+
+[$options, $args] = parseArguments($_SERVER['argv'] ?? []);
+$configPath = (string)($options['config'] ?? getenv('BLACKCAT_INTELLIGENCE_CONFIG') ?? __DIR__ . '/../config/example.intelligence.php');
+$command = $args[0] ?? 'help';
+$commandArgs = array_slice($args, 1);
+
+try {
+    $config = IntelligenceConfig::fromFile($configPath);
+    $telemetry = IntelligenceTelemetry::fromConfig($config);
+    $ingestor = new SignalIngestor($config, $telemetry);
+    $engine = new InsightEngine($config, $telemetry);
+    $diagnostics = new IntegrationDiagnostics($config);
+    $planner = new WorkflowPlanner($config, $telemetry);
+} catch (Throwable $throwable) {
+    fwrite(STDERR, '[intelligence:error] ' . $throwable->getMessage() . PHP_EOL);
+    exit(1);
+}
+
+try {
+    switch ($command) {
+        case 'signals:ingest':
+            $file = $commandArgs[0] ?? null;
+            if (!$file) {
+                throw new RuntimeException('Usage: intelligence [--config=path] signals:ingest <signals.json|ndjson>');
+            }
+            $summary = $ingestor->ingest($file);
+            echo json_encode($summary, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . PHP_EOL;
+            break;
+        case 'insights:score':
+            $file = $commandArgs[0] ?? null;
+            if (!$file) {
+                throw new RuntimeException('Usage: intelligence [--config=path] insights:score <signals.json|ndjson>');
+            }
+            $signals = $ingestor->loadSignals($file);
+            $scores = $engine->scoreSignals($signals);
+            echo json_encode($scores, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . PHP_EOL;
+            break;
+        case 'workflow:plan':
+            $reason = $commandArgs[0] ?? 'manual-review';
+            $source = $commandArgs[1] ?? null;
+            $insights = [];
+            if ($source) {
+                $signals = $ingestor->loadSignals($source);
+                $insights = $engine->scoreSignals($signals);
+            }
+            $manifest = $planner->plan($reason, $insights);
+            echo json_encode([
+                'manifest' => $manifest,
+                'workflow' => $config->orchestratorWorkflow(),
+                'reason' => $reason,
+            ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . PHP_EOL;
+            break;
+        case 'config:show':
+            echo json_encode($config->export(), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . PHP_EOL;
+            break;
+        case 'telemetry:tail':
+            $limit = isset($commandArgs[0]) ? (int)$commandArgs[0] : 10;
+            echo json_encode($telemetry->tail($limit), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . PHP_EOL;
+            break;
+        case 'checks:run':
+            $result = $diagnostics->run();
+            $telemetry->record('diagnostics.run', [
+                'overall' => $result['overall'] ?? 'fail',
+            ]);
+            echo json_encode($result, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . PHP_EOL;
+            break;
+        case 'help':
+            printHelp();
+            break;
+        default:
+            fwrite(STDERR, "Unknown command {$command}\n\n");
+            printHelp();
+            exit(1);
+    }
+} catch (Throwable $throwable) {
+    fwrite(STDERR, '[intelligence:error] ' . $throwable->getMessage() . PHP_EOL);
+    exit(1);
+}
+
+function parseArguments(array $argv): array
+{
+    array_shift($argv);
+    $options = [];
+    $args = [];
+
+    while ($argv !== []) {
+        $token = array_shift($argv);
+        if ($token === '--') {
+            $args = array_merge($args, $argv);
+            break;
+        }
+
+        if (strncmp($token, '--', 2) === 0) {
+            if (strpos($token, '=') !== false) {
+                [$name, $value] = explode('=', $token, 2);
+                $options[ltrim($name, '-')] = $value;
+                continue;
+            }
+
+            $name = ltrim($token, '-');
+            if ($argv === [] || strncmp($argv[0], '--', 2) === 0) {
+                $options[$name] = true;
+            } else {
+                $options[$name] = array_shift($argv);
+            }
+            continue;
+        }
+
+        $args[] = $token;
+    }
+
+    return [$options, $args];
+}
+
+function printHelp(): void
+{
+    echo <<<TXT
+BlackCat Intelligence CLI
+
+Usage:
+  intelligence [--config=path] signals:ingest signals.json
+  intelligence [--config=path] insights:score signals.json
+  intelligence [--config=path] workflow:plan [reason] [signals.json]
+  intelligence [--config=path] config:show
+  intelligence [--config=path] telemetry:tail [limit]
+  intelligence [--config=path] checks:run
+TXT;
+    echo PHP_EOL;
+}
